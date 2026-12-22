@@ -477,6 +477,29 @@ def test_session_id_returns_none_for_deeply_nested_json():
     assert DockerPiAgentRunner._session_id(b"[" * 100000 + b"\n") is None
 
 
+def test_repair_skips_unparseable_lines_for_all_session_readers(tmp_path, monkeypatch):
+    latest_session = (
+        b'{"type":"session","id":"session-123"}\n{"n":' + b"9" * 5000 + b'}\n'
+    )
+
+    def add_unparseable_line(session_dir):
+        os.utime(session_dir / "session.jsonl", (100, 100))
+        latest = session_dir / "x.jsonl"
+        latest.write_bytes(latest_session)
+        os.utime(latest, (300, 300))
+
+    runner, request = _runner_with_session_files(
+        tmp_path, monkeypatch, repair_writer=add_unparseable_line)
+    first = runner.run(request)
+    repaired = runner.repair(request, first.session_id, "repair")
+    finalization = runner.finish(first.session_id)
+
+    assert repaired.session_id == first.session_id
+    assert finalization.session_jsonl == latest_session
+    assert DockerPiAgentRunner._session_compactions(
+        b'{"n":' + b"9" * 5000 + b'}\n{"type":"compaction"}\n') == 1
+
+
 def test_repair_without_session_record_keeps_previous_session_bytes(tmp_path, monkeypatch):
     def add_session_without_id(session_dir):
         os.utime(session_dir / "session.jsonl", (100, 100))

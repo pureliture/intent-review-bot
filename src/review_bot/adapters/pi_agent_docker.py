@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass
 from glob import glob
@@ -256,12 +257,16 @@ class DockerPiAgentRunner:
         return os.environ.get(key_variable, "").strip()
 
     @staticmethod
-    def _session_id(session: bytes) -> str | None:
+    def _session_records(session: bytes) -> Iterator[Any]:
         for line in session.splitlines():
             try:
-                record = json.loads(line)
+                yield json.loads(line)
             except (ValueError, UnicodeDecodeError, RecursionError):
-                continue
+                pass
+
+    @staticmethod
+    def _session_id(session: bytes) -> str | None:
+        for record in DockerPiAgentRunner._session_records(session):
             if isinstance(record, dict) and record.get("type") == "session":
                 value = record.get("id")
                 return value if isinstance(value, str) and value else None
@@ -294,11 +299,7 @@ class DockerPiAgentRunner:
     def _agent_reported_usage(session: bytes) -> dict[str, Any]:
         input_tokens = output_tokens = total_tokens = model_calls = 0
         cost: dict[str, float] = {}
-        for line in session.splitlines():
-            try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
+        for record in DockerPiAgentRunner._session_records(session):
             message = record.get("message", {}) if isinstance(record, dict) else {}
             usage = message.get("usage", {}) if isinstance(message, dict) else {}
             if not isinstance(usage, dict) or not usage:
@@ -325,11 +326,7 @@ class DockerPiAgentRunner:
     @staticmethod
     def _session_compactions(session: bytes) -> int:
         compactions = 0
-        for line in session.splitlines():
-            try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
+        for record in DockerPiAgentRunner._session_records(session):
             if isinstance(record, dict) and record.get("type") == "compaction":
                 compactions += 1
         return compactions
