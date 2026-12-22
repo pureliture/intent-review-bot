@@ -93,6 +93,7 @@ class CachedSecret:
         self._fetch, self._ttl, self._cooldown, self._clock = fetch, ttl_seconds, refresh_cooldown_seconds, clock
         self._value: str | None = None
         self._fetched_at = 0.0
+        self._refresh_attempted_at: float | None = None
 
     def _load(self, now: float) -> str:
         self._value, self._fetched_at = self._fetch(), now
@@ -109,6 +110,9 @@ class CachedSecret:
         now = self._clock()
         if self._value is not None and now - self._fetched_at < self._cooldown:
             return None
+        if self._refresh_attempted_at is not None and now - self._refresh_attempted_at < self._cooldown:
+            return None
+        self._refresh_attempted_at = now
         return self._load(now)
 
 

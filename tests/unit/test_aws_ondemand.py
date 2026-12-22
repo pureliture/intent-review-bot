@@ -161,6 +161,35 @@ def test_cached_secret_reuses_value_until_expiry_and_refreshes_after_cooldown():
     assert fetched == ["s1", "s2", "s3"]
 
 
+def test_cached_secret_failed_refresh_still_starts_cooldown():
+    clock = Clock()
+    fetch_calls = 0
+
+    def fetch():
+        nonlocal fetch_calls
+        fetch_calls += 1
+        if fetch_calls == 1:
+            return "s1"
+        raise RuntimeError("secret fetch failed")
+
+    cached = CachedSecret(fetch, 300, refresh_cooldown_seconds=60, clock=clock)
+    assert cached() == "s1"
+    clock.now += 61
+
+    with pytest.raises(RuntimeError, match="secret fetch failed"):
+        cached.refresh()
+    assert fetch_calls == 2
+
+    assert cached.refresh() is None
+    assert fetch_calls == 2
+    assert cached() == "s1"
+
+    clock.now += 60
+    with pytest.raises(RuntimeError, match="secret fetch failed"):
+        cached.refresh()
+    assert fetch_calls == 3
+
+
 def test_rotated_secret_is_picked_up_on_mismatch_after_cooldown(aws):
     coordinator, _, clock = aws
     secret_store = {"value": "old"}
