@@ -65,43 +65,33 @@ meta_optional() {
   printf '%s' "${body}"
 }
 
+job_id="$(meta job-id)"
+lifetime="$(meta max-lifetime-seconds)"
 if [[ "${vm_provider}" == lxd ]]; then
-  job_id="$(meta job-id)"
   vm_id="$(meta vm-id)"
-  lifetime="$(meta max-lifetime-seconds)"
   region="$(meta region)"
   endpoint="$(meta_optional aws-endpoint-url)"
-  [[ "${job_id}" =~ ^[0-9a-f]{64}$ ]] || {
-    printf 'Invalid on-demand job id\n' >&2
-    exit 1
-  }
   [[ "${vm_id}" =~ ^rb-[0-9a-f]{20}$ ]] || {
     printf 'Invalid LXD VM id\n' >&2
     exit 1
   }
-  if [[ ! "${lifetime}" =~ ^[0-9]{1,5}$ ]] ||
-    (( 10#${lifetime} < 60 || 10#${lifetime} > 21600 )); then
-    printf 'Invalid VM lifetime\n' >&2
-    exit 1
-  fi
 else
-  user_data="$(curl --connect-timeout 2 --max-time 3 --fail --silent --show-error \
-    -H "X-aws-ec2-metadata-token: ${imds_token}" \
-    http://169.254.169.254/latest/user-data)"
-  job_id="$(printf '%s\n' "${user_data}" | python3 -c '
-import re
-import sys
-text = sys.stdin.read()
-match = re.search(r"review-bot-ondemand --job-id ([0-9a-f]{64})", text)
-if match is None:
-    raise SystemExit("on-demand job id missing from EC2 user data")
-print(match.group(1))
-')"
   region="$(curl --connect-timeout 2 --max-time 3 --fail --silent --show-error \
     -H "X-aws-ec2-metadata-token: ${imds_token}" \
     http://169.254.169.254/latest/meta-data/placement/region)"
   unset AWS_ENDPOINT_URL
 fi
+
+[[ "${job_id}" =~ ^[0-9a-f]{64}$ ]] || {
+  printf 'Invalid on-demand job id\n' >&2
+  exit 1
+}
+if [[ ! "${lifetime}" =~ ^[0-9]{1,5}$ ]] ||
+  (( 10#${lifetime} < 60 || 10#${lifetime} > 21600 )); then
+  printf 'Invalid VM lifetime\n' >&2
+  exit 1
+fi
+/sbin/shutdown -h "+$(( 10#${lifetime} / 60 ))"
 
 github_secret_arn="$(meta github-app-secret-arn)"
 openrouter_secret_arn="$(meta openrouter-secret-arn)"

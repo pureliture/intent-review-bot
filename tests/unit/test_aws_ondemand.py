@@ -240,6 +240,7 @@ def test_ec2_launcher_adds_bootstrap_tags_without_overriding_job_tags(aws):
             "review-bot:job-table": "jobs",
             "review-bot:managed": "false",
             "review-bot:job-id": "0" * 64,
+            "review-bot:max-lifetime-seconds": "1",
         },
     )
     job_id = "a" * 64
@@ -254,12 +255,10 @@ def test_ec2_launcher_adds_bootstrap_tags_without_overriding_job_tags(aws):
     assert tags["review-bot:managed"] == "true"
     assert tags["review-bot:job-id"] == job_id
     assert tags["review-bot:job-table"] == "jobs"
-    user_data = base64.b64decode(
-        ec2.describe_instance_attribute(InstanceId=vm_id, Attribute="userData")["UserData"]["Value"]
-    ).decode()
-    assert f"# review-bot-ondemand --job-id {job_id}" in user_data
-    assert "# review-bot-max-lifetime-seconds 600" in user_data
-    assert "exec /opt/review-bot/bin/review-bot-ondemand" not in user_data
+    assert tags["review-bot:max-lifetime-seconds"] == "600"
+    assert not ec2.describe_instance_attribute(
+        InstanceId=vm_id, Attribute="userData"
+    )["UserData"].get("Value")
 
 
 def test_concurrent_claims_on_dynamodb_yield_single_owner(aws):

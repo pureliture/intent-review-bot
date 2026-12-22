@@ -55,16 +55,17 @@ included.
   `X-Hub-Signature-256`, has a 1 MiB limit, and must pass the installation/repository allowlists.
 - Stored data is metadata only (`ReviewJob`, trace counts, model IDs, usage). Raw payloads, prompts, responses and
   source code are not stored.
-- IAM: intake/recovery may run instances only from the given launch template, pass only the worker role, describe
-  instances for orphan reconciliation, and terminate only instances tagged `review-bot:managed=true`. The worker
-  policy covers only the job table, its own managed-instance termination, the GitHub App and OpenRouter secrets,
-  session-bucket `sessions/` objects, and its CloudWatch log group.
+- IAM: intake/recovery may run instances only from the given launch template, with the AMI, subnet, and security
+  group scoped to the configured template values. Key pairs are explicitly denied and IMDSv2 tokens are required.
+  The Lambda may pass only the worker role, describe instances for orphan reconciliation, and terminate only
+  instances tagged `review-bot:managed=true`. The worker policy covers only the job table, its own managed-instance
+  termination, the GitHub App and OpenRouter secrets, session-bucket `sessions/` objects, and its CloudWatch log group.
 - Terraform creates secret containers only. It does not create secret versions or store values in state. The operator
   writes the webhook secret, GitHub App JSON (`app_id` and `private_key`), and OpenRouter key with
   `aws secretsmanager put-secret-value`.
-- The VM receives only the job ID in user data. GitHub App credentials and models belong in the operator-owned AMI or
-  secret store. OpenRouter is a supported production model profile; its API key is obtained from the operator's
-  secret store and is not placed in user data.
+- The VM receives its job ID and maximum lifetime from reserved instance tags; no job data is passed in user data.
+  GitHub App credentials and models belong in the operator-owned AMI or secret store. OpenRouter is a supported
+  production model profile; its API key is obtained from the operator's secret store.
 
 ## Terraform deployment
 
@@ -77,8 +78,9 @@ The module creates the Lambda and worker CloudWatch log groups by default, with 
 `create_log_groups = false` only when testing against an emulator without the Logs service. The LocalStack example
 uses that opt-out because the reused LocalStack instance has Logs disabled.
 
-1. Build the x86_64 Python 3.11 Lambda package. The script uses the Lambda base image, installs only the application
-   wheel plus `boto3` and `pydantic`, and proves `review_bot.runtime.aws_lambda` imports inside that image:
+1. Build the x86_64 Python 3.11 Lambda package. `uv` is required on the host: the script exports hash-locked build
+   and runtime requirements from `uv.lock`, installs only verified wheels, and proves
+   `review_bot.runtime.aws_lambda` imports inside the pinned Lambda base image:
 
    ```bash
    deploy/scripts/build_lambda_zip.sh
@@ -108,10 +110,11 @@ uses that opt-out because the reused LocalStack instance has Logs disabled.
    Docker daemon with the runner's
    read-only root, internal network, capability, PID, memory, and no-new-privileges restrictions; neither container
    receives a Docker socket. It enables a systemd oneshot bootstrap. The worker reads its job ID and secret ARNs
-   from IMDSv2 user data and instance tags, writes secret files with mode `0600` under `/run/review-bot`, and runs
+   from IMDSv2 instance tags, writes secret files with mode `0600` under `/run/review-bot`, and runs
    `review-bot-ondemand --job-id` as the rootless worker user. The bootstrap always requests immediate shutdown in
-   an exit trap; the launcher's independent `MaxVmSeconds` shutdown timer remains a backstop. The OpenRouter key stays
-   in its file until the Docker proxy launch and is never placed in the agent container or user data.
+   an exit trap and schedules a lifetime backstop; cloud-init user-data processing is disabled on the AMI. Rebuild
+   and deploy the AMI and Lambda ZIP together: previously built AMIs still read the job ID from user data. The
+   OpenRouter key stays in its file until the Docker proxy launch and is never placed in the agent container.
 
 3. Copy `deploy/terraform/terraform.tfvars.example` to `deploy/terraform/terraform.tfvars`, then set the AMI ID, VPC
    ID, subnet ID, Lambda ZIP path, and GitHub allowlists. Run Terraform once to create the secret containers and

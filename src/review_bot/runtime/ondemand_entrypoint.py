@@ -10,7 +10,6 @@ from review_bot.application.ondemand import OnDemandCoordinator, ReviewJob
 from review_bot.runtime.ondemand_vm import run_job
 
 _INSTANCE_ID = re.compile(r"^i-[0-9a-f]+$")
-_VM_LIFETIME = re.compile(r"(?m)^# review-bot-max-lifetime-seconds ([0-9]+)\s*$")
 _IMDS = "http://169.254.169.254"
 
 
@@ -49,23 +48,22 @@ def read_vm_lifetime_seconds(*, urlopen=urllib.request.urlopen) -> int | None:
             token = response.read(4096).decode("ascii").strip()
         if not token:
             return None
-        user_data_request = urllib.request.Request(
-            f"{_IMDS}/latest/user-data",
+        lifetime_request = urllib.request.Request(
+            f"{_IMDS}/latest/meta-data/tags/instance/review-bot:max-lifetime-seconds",
             headers={"X-aws-ec2-metadata-token": token},
             method="GET",
         )
-        with urlopen(user_data_request, timeout=2.0) as response:
-            user_data = response.read(1_048_576).decode("utf-8")
+        with urlopen(lifetime_request, timeout=2.0) as response:
+            lifetime_text = response.read(128).decode("ascii")
     except Exception:
         return None
-    match = _VM_LIFETIME.search(user_data)
-    if match is None:
+    if re.fullmatch(r"[0-9]+", lifetime_text) is None:
         return None
     try:
-        seconds = int(match.group(1))
+        seconds = int(lifetime_text)
     except ValueError:
         return None
-    return seconds if seconds > 0 else None
+    return seconds if 60 <= seconds <= 21600 else None
 
 
 def run_ondemand(
