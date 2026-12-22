@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 import time
@@ -15,6 +16,45 @@ from review_bot.adapters.pi_agent_docker import DockerPiAgentRunner, proxy_image
 from review_bot.application.agent_review import _SEARCH_SCOPE_RULE, _initial_agent_prompt
 from review_bot.config import AgentEngineConfig
 from review_bot.ports import AgentRunError, AgentRunRequest, AgentRunResponse
+
+_VALID_SESSION_JSONL = b'{"type":"session","id":"session-123"}\n'
+
+
+def _runner_with_session_files(tmp_path, monkeypatch, *, initial_writer=None, repair_writer=None):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-only-secret")
+    agent_runs = 0
+
+    def fake_run(argv, **kwargs):
+        nonlocal agent_runs
+        if argv[1] == "run" and proxy_image_tag() in argv:
+            mount = next(item for item in argv if ":/ledger:rw" in item)
+            ledger_dir = Path(mount.split(":/ledger:rw")[0])
+            (ledger_dir / "usage.jsonl").write_text(
+                '{"call":1,"status":200,"prompt_tokens":23,"completion_tokens":7,'
+                '"total_tokens":30,"cost":{"total":0.0025}}\n', encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "proxy-id", "")
+        if "review-bot-pi-agent:0.73.1" in argv:
+            mount = next(item for item in argv if ":/sessions:rw" in item)
+            session_dir = Path(mount.split(":/sessions:rw")[0])
+            if agent_runs == 0:
+                if initial_writer is None:
+                    (session_dir / "session.jsonl").write_bytes(_VALID_SESSION_JSONL)
+                else:
+                    initial_writer(session_dir)
+            elif repair_writer is not None:
+                repair_writer(session_dir)
+            agent_runs += 1
+            return subprocess.CompletedProcess(argv, 0, '{"summary":"ok"}', "")
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    runner = DockerPiAgentRunner(AgentEngineConfig(
+        session_store_dir=str(tmp_path / "sessions")))
+    request = AgentRunRequest(
+        "architecture", workspace, "review-architecture", "stealth/crouton-alpha", 20)
+    return runner, request
 
 
 def test_docker_runner_resolves_relative_session_store_dir(tmp_path, monkeypatch):
@@ -364,6 +404,78 @@ def test_docker_repair_reuses_proxy_session_and_reads_usage_ledger_after_teardow
     assert skills_mounts[0] == skills_mounts[1]
     assert agents[0][agents[0].index("--skill") + 1] == "/skills/review-architecture/SKILL.md"
     assert any(argv[1:3] == ["network", "rm"] for argv in calls)
+
+
+def test_repair_ignores_newer_symlinked_session_file(tmp_path, monkeypatch):
+    marker = tmp_path / "dummy.jsonl"
+    marker.write_bytes(b'DUMMY-MARKER\n{"type":"session","id":"session-123"}\n')
+
+    def add_symlink(session_dir):
+        os.utime(session_dir / "session.jsonl", (100, 100))
+        symlink = session_dir / "x.jsonl"
+        symlink.symlink_to(marker)
+        os.utime(symlink, (300, 300), follow_symlinks=False)
+
+    runner, request = _runner_with_session_files(
+        tmp_path, monkeypatch, repair_writer=add_symlink)
+    first = runner.run(request)
+    repair_error = None
+    try:
+        repaired = runner.repair(request, first.session_id, "repair")
+    except AgentRunError as error:
+        repair_error = error
+    else:
+        assert b"DUMMY-MARKER" not in repaired.session_jsonl
+
+    assert repair_error is None or repair_error.code == "agent_session_unavailable"
+    finalization = runner.finish(first.session_id)
+    assert finalization.session_jsonl == _VALID_SESSION_JSONL
+    assert b"DUMMY-MARKER" not in finalization.session_jsonl
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable")
+def test_fifo_only_session_file_is_unavailable_without_blocking(tmp_path, monkeypatch):
+    def write_fifo(session_dir):
+        os.mkfifo(session_dir / "y.jsonl")
+
+    runner, request = _runner_with_session_files(
+        tmp_path, monkeypatch, initial_writer=write_fifo)
+
+    with pytest.raises(AgentRunError) as error:
+        runner.run(request)
+    assert error.value.code == "agent_session_unavailable"
+
+
+def test_oversized_session_file_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(pi_agent_docker, "_MAX_SESSION_BYTES", 64)
+
+    def write_oversized_session(session_dir):
+        (session_dir / "session.jsonl").write_bytes(b"x" * 65)
+
+    runner, request = _runner_with_session_files(
+        tmp_path, monkeypatch, initial_writer=write_oversized_session)
+
+    with pytest.raises(AgentRunError) as error:
+        runner.run(request)
+    assert error.value.code == "agent_session_unavailable"
+
+
+def test_repair_without_session_record_keeps_previous_session_bytes(tmp_path, monkeypatch):
+    def add_session_without_id(session_dir):
+        os.utime(session_dir / "session.jsonl", (100, 100))
+        latest = session_dir / "x.jsonl"
+        latest.write_bytes(b'{"type":"message","content":"no session record"}\n')
+        os.utime(latest, (300, 300))
+
+    runner, request = _runner_with_session_files(
+        tmp_path, monkeypatch, repair_writer=add_session_without_id)
+    first = runner.run(request)
+
+    with pytest.raises(AgentRunError) as error:
+        runner.repair(request, first.session_id, "repair")
+    assert error.value.code == "agent_session_unavailable"
+    finalization = runner.finish(first.session_id)
+    assert finalization.session_jsonl == _VALID_SESSION_JSONL
 
 
 def test_docker_runner_reads_key_file_and_exposes_key_only_to_proxy_process(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ import math
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -20,10 +21,12 @@ from pathlib import Path
 from typing import Any
 
 from review_bot.application.agent_review import (
+    UntrustedFileError,
     _initial_agent_prompt,
     agent_checker_path,
     agent_skill_path,
     agent_skills_dir,
+    read_untrusted_file,
 )
 from review_bot.config import AgentEngineConfig
 from review_bot.ports import (
@@ -35,6 +38,7 @@ from review_bot.ports import (
 
 PI_VERSION = "0.73.1"
 _SHELL_CPU_SECONDS = 120
+_MAX_SESSION_BYTES = 64 * 1024 * 1024
 
 
 def _proxy_copy_sources(dockerfile: str) -> tuple[str, ...]:
@@ -264,6 +268,29 @@ class DockerPiAgentRunner:
         return None
 
     @staticmethod
+    def _read_latest_session(session_dir: Path) -> bytes | None:
+        candidates = []
+        for root, directories, filenames in os.walk(session_dir, followlinks=False):
+            directories.sort()
+            for filename in sorted(filenames):
+                if not filename.endswith(".jsonl"):
+                    continue
+                path = Path(root) / filename
+                try:
+                    metadata = os.lstat(path)
+                except OSError:
+                    continue
+                if stat.S_ISREG(metadata.st_mode):
+                    candidates.append((metadata.st_mtime, path))
+        if not candidates:
+            return None
+        _, latest_path = sorted(candidates, key=lambda candidate: candidate[0])[-1]
+        try:
+            return read_untrusted_file(latest_path, _MAX_SESSION_BYTES)
+        except (UntrustedFileError, OSError):
+            return None
+
+    @staticmethod
     def _agent_reported_usage(session: bytes) -> dict[str, Any]:
         input_tokens = output_tokens = total_tokens = model_calls = 0
         cost: dict[str, float] = {}
@@ -467,9 +494,10 @@ class DockerPiAgentRunner:
             raise AgentRunError("timeout") from None
         except OSError:
             raise AgentRunError("docker_runner_failed") from None
-        session_files = sorted(run.session_dir.rglob("*.jsonl"), key=lambda path: path.stat().st_mtime)
-        if session_files:
-            run.session_jsonl = session_files[-1].read_bytes()
+        session_jsonl = self._read_latest_session(run.session_dir)
+        resolved_session = self._session_id(session_jsonl) if session_jsonl is not None else None
+        if resolved_session is not None:
+            run.session_jsonl = session_jsonl
         if completed.returncode != 0:
             raise AgentRunError("agent_crashed")
         try:
@@ -478,7 +506,6 @@ class DockerPiAgentRunner:
             raise AgentRunError("docker_runner_failed") from None
         if "proxy_budget_exhausted" in (logs.stdout or ""):
             raise AgentRunError("proxy_budget_exhausted")
-        resolved_session = self._session_id(run.session_jsonl)
         if resolved_session is None:
             raise AgentRunError("agent_session_unavailable")
         with suppress(Exception):
