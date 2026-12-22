@@ -260,7 +260,7 @@ class DockerPiAgentRunner:
         for line in session.splitlines():
             try:
                 record = json.loads(line)
-            except (json.JSONDecodeError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 continue
             if isinstance(record, dict) and record.get("type") == "session":
                 value = record.get("id")

@@ -460,6 +460,23 @@ def test_oversized_session_file_is_unavailable(tmp_path, monkeypatch):
     assert error.value.code == "agent_session_unavailable"
 
 
+def test_session_with_oversized_integer_is_unavailable(tmp_path, monkeypatch):
+    def write_session(session_dir):
+        session = b'{"type":"session","id":"session-123","n":' + b"9" * 5000 + b'}\n'
+        (session_dir / "session.jsonl").write_bytes(session)
+
+    runner, request = _runner_with_session_files(
+        tmp_path, monkeypatch, initial_writer=write_session)
+
+    with pytest.raises(AgentRunError) as error:
+        runner.run(request)
+    assert error.value.code == "agent_session_unavailable"
+
+
+def test_session_id_returns_none_for_deeply_nested_json():
+    assert DockerPiAgentRunner._session_id(b"[" * 100000 + b"\n") is None
+
+
 def test_repair_without_session_record_keeps_previous_session_bytes(tmp_path, monkeypatch):
     def add_session_without_id(session_dir):
         os.utime(session_dir / "session.jsonl", (100, 100))
