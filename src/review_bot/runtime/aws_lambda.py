@@ -5,9 +5,11 @@ Only metadata leaves the handler. Raw payloads, signatures and secrets are never
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 
@@ -15,6 +17,8 @@ from review_bot.adapters.github.webhook import verify_github_signature
 from review_bot.application.ondemand import IntakeEvent, OnDemandCoordinator
 
 MAX_PAYLOAD_BYTES = 1024 * 1024
+_SIGNATURE_PATTERN = re.compile(r"sha256=[0-9a-f]{64}")
+SECRET_CACHE_SECONDS = 300.0
 
 
 def _response(status: int, outcome: str) -> dict:
@@ -30,7 +34,10 @@ def build_intake_handler(coordinator: OnDemandCoordinator, secret: Callable[[], 
         raw = base64.b64decode(body) if event.get("isBase64Encoded") else body.encode("utf-8")
         if len(raw) > MAX_PAYLOAD_BYTES:
             return _response(413, "payload_too_large")
-        if not verify_github_signature(raw, headers.get("x-hub-signature-256"), secret()):
+        signature = headers.get("x-hub-signature-256")
+        if not isinstance(signature, str) or not _SIGNATURE_PATTERN.fullmatch(signature):
+            return _response(401, "invalid_signature")
+        if not verify_github_signature(raw, signature, secret()):
             return _response(401, "invalid_signature")
         delivery_id = headers.get("x-github-delivery")
         kind = headers.get("x-github-event")
@@ -72,6 +79,24 @@ def build_recovery_handler(coordinator: OnDemandCoordinator) -> Callable:
     return handler
 
 
+def ttl_cached(
+    fetch: Callable[[], str], ttl_seconds: float, *, clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], str]:
+    """Reuse ``fetch()`` across warm invocations, refreshing after ``ttl_seconds`` so rotation is picked up."""
+    value: str | None = None
+    expires_at = 0.0
+
+    def cached() -> str:
+        nonlocal value, expires_at
+        now = clock()
+        if value is None or now >= expires_at:
+            value = fetch()
+            expires_at = now + ttl_seconds
+        return value
+
+    return cached
+
+
 def _coordinator_from_environment() -> OnDemandCoordinator:  # pragma: no cover - requires AWS
     import boto3
 
@@ -98,10 +123,18 @@ def _secret_from_environment() -> str:  # pragma: no cover - requires AWS
     return boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["REVIEW_BOT_WEBHOOK_SECRET_ARN"])["SecretString"]
 
 
+_webhook_secret = ttl_cached(_secret_from_environment, SECRET_CACHE_SECONDS)
+
+
+@functools.cache
+def _intake_coordinator() -> OnDemandCoordinator:  # pragma: no cover - requires AWS
+    return _coordinator_from_environment()
+
+
 def intake(event, context):  # pragma: no cover - Lambda entry point
     ids = tuple(int(v) for v in os.environ.get("REVIEW_BOT_ALLOWED_INSTALLATIONS", "").split(",") if v)
     repos = tuple(v for v in os.environ.get("REVIEW_BOT_ALLOWED_REPOSITORIES", "").split(",") if v)
-    return build_intake_handler(_coordinator_from_environment(), _secret_from_environment,
+    return build_intake_handler(_intake_coordinator(), _webhook_secret,
         allowed_installations=ids, allowed_repositories=repos)(event, context)
 
 

@@ -15,7 +15,7 @@ moto = pytest.importorskip("moto")
 from review_bot.adapters.aws.dynamodb_job_store import DynamoDbJobStore  # noqa: E402
 from review_bot.adapters.aws.ec2_launcher import Ec2VmLauncher  # noqa: E402
 from review_bot.application.ondemand import ManagedInstance, OnDemandCoordinator  # noqa: E402
-from review_bot.runtime.aws_lambda import build_intake_handler, build_recovery_handler  # noqa: E402
+from review_bot.runtime.aws_lambda import build_intake_handler, build_recovery_handler, ttl_cached  # noqa: E402
 from review_bot.runtime.ondemand_vm import run_job  # noqa: E402
 
 SECRET = "test-webhook-secret"
@@ -87,6 +87,62 @@ def test_bad_signature_disallowed_installation_and_replay_are_rejected_without_v
     tampered = webhook(head="c" * 40)
     assert open_handler(tampered)["statusCode"] == 409
     assert states(ec2) == ["running"]
+
+
+def test_missing_or_malformed_signature_is_rejected_before_fetching_secret(aws):
+    coordinator, ec2, _ = aws
+    secret_calls = []
+
+    def fetch_secret():
+        secret_calls.append(SECRET)
+        return SECRET
+
+    handler = build_intake_handler(coordinator, fetch_secret)
+    valid_event = webhook()
+    valid_signature = valid_event["headers"]["X-Hub-Signature-256"]
+    malformed_signatures = [
+        None,
+        "sha256=",
+        "sha1=" + "a" * 40,
+        "sha256=" + "z" * 64,
+        "sha256=" + "a" * 63,
+        valid_signature[:7] + valid_signature[7:].upper(),
+    ]
+
+    for signature in malformed_signatures:
+        event = webhook()
+        if signature is None:
+            event["headers"].pop("X-Hub-Signature-256")
+        else:
+            event["headers"]["X-Hub-Signature-256"] = signature
+        response = handler(event)
+        assert response["statusCode"] == 401
+        assert json.loads(response["body"])["outcome"] == "invalid_signature"
+        assert secret_calls == []
+        assert states(ec2) == []
+
+    response = handler(webhook())
+    assert response["statusCode"] == 202
+    assert len(secret_calls) == 1
+
+
+def test_ttl_cached_reuses_value_until_expiry():
+    clock = Clock()
+    fetched = []
+
+    def fetch():
+        fetched.append(f"s{len(fetched) + 1}")
+        return fetched[-1]
+
+    cached = ttl_cached(fetch, 5, clock=clock)
+    assert cached() == "s1"
+    clock.now += 4
+    assert cached() == "s1"
+    assert fetched == ["s1"]
+
+    clock.now += 1.1
+    assert cached() == "s2"
+    assert fetched == ["s1", "s2"]
 
 
 def test_vm_run_persists_trace_in_dynamodb_and_terminates_itself(aws):
