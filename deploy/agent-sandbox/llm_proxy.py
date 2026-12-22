@@ -8,14 +8,36 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler as _EnvProxyHandler, Request, build_opener
 
 UPSTREAMS = {
     "openrouter": "https://openrouter.ai/api/v1/chat/completions",
     "opencode-go": "https://opencode.ai/inference/go/openai/v1/chat/completions",
 }
 PI_MAX_OUTPUT_TOKENS = 32000  # pi's own per-request ceiling
+# Request fields pi 0.73.1 (openai-completions, provider "llmproxy") sends; everything else is dropped.
+FORWARDED_FIELDS = frozenset({
+    "model", "messages", "stream", "stream_options", "store", "max_tokens",
+    "max_completion_tokens", "temperature", "tools", "tool_choice", "reasoning_effort",
+    "prompt_cache_key", "prompt_cache_retention", "usage",
+})
 _MAX_USAGE_SCAN_BYTES = 16_777_216
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _NoEnvProxyHandler(_EnvProxyHandler):
+    def http_open(self, req):
+        return None
+
+    def https_open(self, req):
+        return None
+
+
+_UPSTREAM_OPENER = build_opener(_NoEnvProxyHandler({}), _NoRedirectHandler())
 
 
 class ProxyState:
@@ -55,6 +77,7 @@ def authorize_request(path: str, payload: dict, state: ProxyState) -> tuple[int,
         return 403, None
     if not isinstance(payload, dict) or payload.get("model") != state.model:
         return 403, None
+    payload = {key: value for key, value in payload.items() if key in FORWARDED_FIELDS}
     with state.lock:
         if state.remaining <= 0:
             return 429, None
@@ -205,7 +228,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             usage = None
             status_code = 502
             try:
-                response = urlopen(request, timeout=600)
+                response = _UPSTREAM_OPENER.open(request, timeout=600)
             except HTTPError as error:
                 response = error
             except (URLError, TimeoutError):
