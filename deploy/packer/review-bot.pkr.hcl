@@ -121,7 +121,8 @@ build {
       "systemctl enable --now docker.service",
       "install -d -o root -g root -m 0755 /opt/review-bot/bin /etc/review-bot /var/lib/review-bot",
       "python3 -m venv /opt/review-bot/venv",
-      "/opt/review-bot/venv/bin/pip install --no-cache-dir /tmp/review-bot-wheel/*.whl boto3",
+      "/opt/review-bot/venv/bin/pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: -r /tmp/review-bot-wheel/worker-requirements.txt",
+      "/opt/review-bot/venv/bin/pip install --no-cache-dir --no-deps /tmp/review-bot-wheel/*.whl",
       "install -m 0755 /tmp/review-bot-bootstrap /opt/review-bot/bin/bootstrap",
       "install -m 0644 /tmp/review-bot-bootstrap-runtime.py /opt/review-bot/bootstrap_runtime.py",
       "ln -s /opt/review-bot/venv/bin/review-bot-ondemand /opt/review-bot/bin/review-bot-ondemand",
@@ -132,8 +133,8 @@ build {
       "cp /tmp/review-bot-wheel/*.whl dist/",
       "python3 tooling/fetch_tools.py && python3 tooling/verify_tools.py",
       "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker build --tag review-bot-application:local .",
-      "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker pull amazoncorretto:21",
-      "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker build --build-arg REVIEW_BOT_IMAGE=review-bot-application:local --build-arg JDK_IMAGE=amazoncorretto:21 --file Dockerfile.pmd --tag review-bot-pmd:7.3.0 .",
+      "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker pull amazoncorretto:21@sha256:8f4c6f07eb3e83f9969f04b686411b31b645c07c4bc15fa420b3e10996cad45b",
+      "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker build --build-arg REVIEW_BOT_IMAGE=review-bot-application:local --build-arg JDK_IMAGE=amazoncorretto:21@sha256:8f4c6f07eb3e83f9969f04b686411b31b645c07c4bc15fa420b3e10996cad45b --file Dockerfile.pmd --tag review-bot-pmd:7.3.0 .",
       "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker build --file deploy/agent-sandbox/Dockerfile.agent --tag review-bot-pi-agent:0.73.1 .",
       "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker build --file deploy/agent-sandbox/Dockerfile.proxy --tag \"$(/opt/review-bot/venv/bin/review-bot agent-proxy-image)\" deploy/agent-sandbox",
       "runuser -u reviewbot -- env HOME=/home/reviewbot USER=reviewbot LOGNAME=reviewbot docker save --output /tmp/review-bot-pmd.tar review-bot-pmd:7.3.0",
@@ -143,6 +144,8 @@ build {
       "systemctl enable review-bot-bootstrap.service",
       "java -version",
       "python3 --version",
+      "install -o root -g root -m 0644 /dev/null /etc/cloud/cloud.cfg.d/99-review-bot-no-userdata.cfg",
+      "printf 'allow_userdata: false\\n' > /etc/cloud/cloud.cfg.d/99-review-bot-no-userdata.cfg",
       "rm -rf /tmp/review-bot-source /tmp/review-bot-wheel /tmp/review-bot-pmd.tar /tmp/review-bot-bootstrap /tmp/review-bot-bootstrap-runtime.py /tmp/review-bot-bootstrap.service"
     ]
   }

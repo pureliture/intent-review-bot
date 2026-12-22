@@ -1,0 +1,8 @@
+{
+  "name": "review-bot-pi-agent",
+  "private": true,
+  "version": "0.73.1",
+  "dependencies": {
+    "@mariozechner/pi-coding-agent": "0.73.1"
+  }
+}

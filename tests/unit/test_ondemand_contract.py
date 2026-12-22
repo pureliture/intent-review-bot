@@ -294,21 +294,24 @@ def test_imds_vm_lifetime_marker_present_absent_and_malformed():
         def read(self, _limit):
             return self.body
 
-    for user_data, expected in (
-        (b"# review-bot-max-lifetime-seconds 3600\n", 3600),
-        (b"# no lifetime marker\n", None),
-        (b"# review-bot-max-lifetime-seconds invalid\n", None),
-        (b"# review-bot-max-lifetime-seconds 0\n", None),
+    for lifetime, expected in (
+        (b"3600", 3600),
+        (b"invalid", None),
+        (b"0", None),
+        (b"59", None),
+        (b"21601", None),
     ):
         calls = []
 
         def urlopen(request, *, timeout):
             calls.append((request, timeout))
-            return Response(b"token" if request.method == "PUT" else user_data)
+            return Response(b"token" if request.method == "PUT" else lifetime)
 
         assert read_vm_lifetime_seconds(urlopen=urlopen) == expected
         assert [request.method for request, _ in calls] == ["PUT", "GET"]
-        assert calls[1][0].full_url.endswith("/latest/user-data")
+        assert calls[1][0].full_url.endswith(
+            "/latest/meta-data/tags/instance/review-bot:max-lifetime-seconds"
+        )
         assert calls[1][0].get_header("X-aws-ec2-metadata-token") == "token"
         assert all(timeout <= 2 for _, timeout in calls)
 
@@ -316,10 +319,27 @@ def test_imds_vm_lifetime_marker_present_absent_and_malformed():
 def test_imds_vm_lifetime_failure_returns_none():
     from review_bot.runtime.ondemand_entrypoint import read_vm_lifetime_seconds
 
-    def urlopen(_request, *, timeout):
-        raise OSError("metadata unavailable")
+    from urllib.error import HTTPError
 
-    assert read_vm_lifetime_seconds(urlopen=urlopen) is None
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self, _limit):
+            return b"token"
+
+    for failure in ("http-404", "exception"):
+        def urlopen(request, *, timeout):
+            if request.method == "PUT":
+                return Response()
+            if failure == "http-404":
+                raise HTTPError(request.full_url, 404, "not found", {}, None)
+            raise OSError("metadata unavailable")
+
+        assert read_vm_lifetime_seconds(urlopen=urlopen) is None
 
 
 def test_vm_configuration_failure_completes_job_without_requeue(env):

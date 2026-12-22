@@ -4,5 +4,10 @@
 !README.md
 !src/
 !src/**
+!deploy/
+!deploy/agent-sandbox/
+!deploy/agent-sandbox/pi-agent/
+!deploy/agent-sandbox/pi-agent/package.json
+!deploy/agent-sandbox/pi-agent/package-lock.json
 src/**/__pycache__/
 src/**/*.pyc

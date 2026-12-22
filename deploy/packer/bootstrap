@@ -19,16 +19,12 @@ imds_get() {
     "http://169.254.169.254/latest/${1}"
 }
 
-user_data="$(imds_get user-data)"
-job_id="$(printf '%s\n' "${user_data}" | python3 -c '
-import re
-import sys
-text = sys.stdin.read()
-match = re.search(r"review-bot-ondemand --job-id ([0-9a-f]{64})", text)
-if match is None:
-    raise SystemExit("on-demand job id missing from EC2 user data")
-print(match.group(1))
-')"
+job_id="$(imds_get meta-data/tags/instance/review-bot:job-id)"
+[[ "${job_id}" =~ ^[0-9a-f]{64}$ ]] || exit 1
+max_lifetime="$(imds_get meta-data/tags/instance/review-bot:max-lifetime-seconds)"
+[[ "${max_lifetime}" =~ ^[0-9]+$ ]] || exit 1
+(( max_lifetime >= 60 && max_lifetime <= 21600 )) || exit 1
+/sbin/shutdown -h "+$(( max_lifetime / 60 ))"
 github_secret_arn="$(imds_get meta-data/tags/instance/review-bot:github-app-secret-arn)"
 openrouter_secret_arn="$(imds_get meta-data/tags/instance/review-bot:openrouter-secret-arn)"
 job_table="$(imds_get meta-data/tags/instance/review-bot:job-table)"
