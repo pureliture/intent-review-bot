@@ -82,16 +82,33 @@ def test_bad_signature_disallowed_installation_and_replay_are_rejected_without_v
     handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(99,))
     assert handler(webhook(secret="wrong"))["statusCode"] == 401
     assert handler(webhook())["statusCode"] == 403
-    open_handler = build_intake_handler(coordinator, lambda: SECRET)
-    assert open_handler(webhook())["statusCode"] == 202
+    allowed_handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))
+    assert allowed_handler(webhook())["statusCode"] == 202
     tampered = webhook(head="c" * 40)
-    assert open_handler(tampered)["statusCode"] == 409
+    assert allowed_handler(tampered)["statusCode"] == 409
     assert states(ec2) == ["running"]
+
+
+def test_empty_installation_allowlist_fails_closed_without_vm(aws):
+    coordinator, ec2, _ = aws
+    handler = build_intake_handler(coordinator, lambda: SECRET)
+
+    response = handler(webhook())
+    assert response["statusCode"] == 403
+    assert json.loads(response["body"])["outcome"] == "installation_allowlist_unconfigured"
+    assert list(coordinator.store.list_active()) == []
+    assert states(ec2) == []
+
+    ping = webhook()
+    ping["headers"]["X-GitHub-Event"] = "ping"
+    response = handler(ping)
+    assert response["statusCode"] == 200
+    assert json.loads(response["body"])["outcome"] == "pong"
 
 
 def test_vm_run_persists_trace_in_dynamodb_and_terminates_itself(aws):
     coordinator, ec2, _ = aws
-    handler = build_intake_handler(coordinator, lambda: SECRET)
+    handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))
     handler(webhook())
     job = next(iter(coordinator.store.list_active()))
     calls = []
@@ -111,7 +128,7 @@ def test_vm_run_persists_trace_in_dynamodb_and_terminates_itself(aws):
 
 def test_superseded_vm_cannot_write_and_lost_vm_is_relaunched_by_recovery(aws):
     coordinator, ec2, clock = aws
-    handler = build_intake_handler(coordinator, lambda: SECRET)
+    handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))
     handler(webhook())
     old = next(iter(coordinator.store.list_active())).job_id
     assert coordinator.claim(old, "vm-old")
@@ -129,7 +146,7 @@ def test_superseded_vm_cannot_write_and_lost_vm_is_relaunched_by_recovery(aws):
 
 def test_failed_claim_terminates_self_without_releasing_another_jobs_vm(aws):
     coordinator, ec2, _ = aws
-    handler = build_intake_handler(coordinator, lambda: SECRET)
+    handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))
     handler(webhook(pr=5, delivery="d-first"))
     handler(webhook(pr=6, head="c" * 40, delivery="d-second"))
     jobs = sorted(coordinator.store.list_active(), key=lambda item: item.pr_number)
@@ -152,7 +169,7 @@ def test_failed_claim_terminates_self_without_releasing_another_jobs_vm(aws):
 
 def test_failed_claim_with_own_vm_releases_it(aws):
     coordinator, ec2, _ = aws
-    handler = build_intake_handler(coordinator, lambda: SECRET)
+    handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))
     handler(webhook())
     job = next(iter(coordinator.store.list_active()))
     assert coordinator.claim(job.job_id, "owner")
@@ -163,7 +180,7 @@ def test_failed_claim_with_own_vm_releases_it(aws):
 
 def test_cancelled_job_retains_state_after_terminate_failure_and_retries(aws, monkeypatch):
     coordinator, ec2, _ = aws
-    handler = build_intake_handler(coordinator, lambda: SECRET)
+    handler = build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))
     handler(webhook())
     job = next(iter(coordinator.store.list_active()))
     original_terminate = coordinator.launcher.terminate
@@ -264,7 +281,7 @@ def test_ec2_launcher_adds_bootstrap_tags_without_overriding_job_tags(aws):
 
 def test_concurrent_claims_on_dynamodb_yield_single_owner(aws):
     coordinator, _, _ = aws
-    build_intake_handler(coordinator, lambda: SECRET)(webhook())
+    build_intake_handler(coordinator, lambda: SECRET, allowed_installations=(11,))(webhook())
     job_id = next(iter(coordinator.store.list_active())).job_id
     owners, barrier = [], threading.Barrier(4)
 
