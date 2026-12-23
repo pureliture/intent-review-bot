@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -1203,6 +1204,79 @@ def test_malformed_agent_json_fails_closed(tmp_path):
     assert runner.repair_calls == 1 and len(runner.finished) == 1
     assert runner.run_modes == ["architecture"]
     validate_partition_result(result, task)
+
+
+def test_read_untrusted_file_accepts_regular_file_and_rejects_symlink(tmp_path):
+    target = tmp_path / "dummy.json"
+    target.write_bytes(b"DUMMY-MARKER")
+    symlink = tmp_path / "output.json"
+    symlink.symlink_to(target)
+
+    assert agent_review.read_untrusted_file(target, 64) == b"DUMMY-MARKER"
+    with pytest.raises(agent_review.UntrustedFileError) as error:
+        agent_review.read_untrusted_file(symlink, 64)
+    assert error.value.code == "not_regular"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable")
+def test_read_untrusted_file_rejects_fifo(tmp_path):
+    fifo = tmp_path / "output.json"
+    os.mkfifo(fifo)
+
+    with pytest.raises(agent_review.UntrustedFileError) as error:
+        agent_review.read_untrusted_file(fifo, 64)
+    assert error.value.code == "not_regular"
+
+
+def test_read_untrusted_file_rejects_oversized_regular_file(tmp_path):
+    path = tmp_path / "output.json"
+    path.write_bytes(b"x" * 5)
+
+    with pytest.raises(agent_review.UntrustedFileError) as error:
+        agent_review.read_untrusted_file(path, 4)
+    assert error.value.code == "too_large"
+
+
+def test_decode_json_file_rejects_symlink_and_accepts_valid_dict(tmp_path):
+    target = tmp_path / "dummy.json"
+    target.write_text('{"marker":"DUMMY-MARKER"}', encoding="utf-8")
+    symlink = tmp_path / "output.json"
+    symlink.symlink_to(target)
+
+    with pytest.raises(AgentOutputError) as error:
+        agent_review._decode_json_file(symlink)
+    assert error.value.code == "agent_output_invalid"
+    assert agent_review._decode_json_file(target) == {"marker": "DUMMY-MARKER"}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation is unavailable")
+def test_decode_json_file_rejects_fifo(tmp_path):
+    fifo = tmp_path / "output.json"
+    os.mkfifo(fifo)
+
+    with pytest.raises(AgentOutputError) as error:
+        agent_review._decode_json_file(fifo)
+    assert error.value.code == "agent_output_invalid"
+
+
+def test_decode_json_file_rejects_oversized_file(tmp_path):
+    path = tmp_path / "output.json"
+    path.write_bytes(b"x" * (agent_review._MAX_OUTPUT_BYTES + 1))
+
+    with pytest.raises(AgentOutputError) as error:
+        agent_review._decode_json_file(path)
+    assert error.value.code == "agent_output_too_large"
+
+
+def test_decode_output_rejects_symlink(tmp_path):
+    target = tmp_path / "dummy.json"
+    target.write_text("{}", encoding="utf-8")
+    symlink = tmp_path / "result.json"
+    symlink.symlink_to(target)
+
+    with pytest.raises(AgentOutputError) as error:
+        agent_review._decode_output(symlink, "architecture")
+    assert error.value.code == "agent_output_file_invalid"
 
 
 def test_missing_output_file_is_repaired_with_specific_code(tmp_path):
