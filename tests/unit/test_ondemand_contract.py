@@ -294,21 +294,24 @@ def test_imds_vm_lifetime_marker_present_absent_and_malformed():
         def read(self, _limit):
             return self.body
 
-    for user_data, expected in (
-        (b"# review-bot-max-lifetime-seconds 3600\n", 3600),
-        (b"# no lifetime marker\n", None),
-        (b"# review-bot-max-lifetime-seconds invalid\n", None),
-        (b"# review-bot-max-lifetime-seconds 0\n", None),
+    for lifetime, expected in (
+        (b"3600", 3600),
+        (b"invalid", None),
+        (b"0", None),
+        (b"59", None),
+        (b"21601", None),
     ):
         calls = []
 
         def urlopen(request, *, timeout):
             calls.append((request, timeout))
-            return Response(b"token" if request.method == "PUT" else user_data)
+            return Response(b"token" if request.method == "PUT" else lifetime)
 
         assert read_vm_lifetime_seconds(urlopen=urlopen) == expected
         assert [request.method for request, _ in calls] == ["PUT", "GET"]
-        assert calls[1][0].full_url.endswith("/latest/user-data")
+        assert calls[1][0].full_url.endswith(
+            "/latest/meta-data/tags/instance/review-bot:max-lifetime-seconds"
+        )
         assert calls[1][0].get_header("X-aws-ec2-metadata-token") == "token"
         assert all(timeout <= 2 for _, timeout in calls)
 
@@ -316,10 +319,27 @@ def test_imds_vm_lifetime_marker_present_absent_and_malformed():
 def test_imds_vm_lifetime_failure_returns_none():
     from review_bot.runtime.ondemand_entrypoint import read_vm_lifetime_seconds
 
-    def urlopen(_request, *, timeout):
-        raise OSError("metadata unavailable")
+    from urllib.error import HTTPError
 
-    assert read_vm_lifetime_seconds(urlopen=urlopen) is None
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self, _limit):
+            return b"token"
+
+    for failure in ("http-404", "exception"):
+        def urlopen(request, *, timeout):
+            if request.method == "PUT":
+                return Response()
+            if failure == "http-404":
+                raise HTTPError(request.full_url, 404, "not found", {}, None)
+            raise OSError("metadata unavailable")
+
+        assert read_vm_lifetime_seconds(urlopen=urlopen) is None
 
 
 def test_vm_configuration_failure_completes_job_without_requeue(env):
@@ -381,7 +401,43 @@ def test_ondemand_cli_parses_job_and_vm_id(monkeypatch):
     assert main(["ondemand-run", "--job-id", "a" * 64, "--vm-id", "i-1234abcd"]) == 0
     assert calls == [("a" * 64, {
         "vm_id": "i-1234abcd", "config_path": "/etc/review-bot/operator.yaml",
+        "vm_lifetime_seconds": None,
     })]
     monkeypatch.setattr(sys, "argv", ["review-bot-ondemand", "--job-id", "b" * 64, "--vm-id", "i-abcd1234"])
     assert ondemand_main() == 0
     assert calls[-1][0] == "b" * 64
+
+
+def test_ondemand_lifetime_override_bypasses_imds(monkeypatch):
+    from types import SimpleNamespace
+
+    from review_bot.runtime import aws_lambda, ondemand_entrypoint, service
+    from review_bot.runtime.cli import main
+
+    lifetimes = []
+    monkeypatch.setattr(aws_lambda, "_coordinator_from_environment", lambda: object())
+    monkeypatch.setattr(
+        ondemand_entrypoint,
+        "read_vm_lifetime_seconds",
+        lambda: pytest.fail("IMDS lifetime was read despite an explicit override"),
+    )
+    monkeypatch.setattr(
+        service,
+        "execute_ondemand_review",
+        lambda config_path, job, is_current, *, vm_lifetime_seconds: (
+            lifetimes.append(vm_lifetime_seconds) or ({}, {})
+        ),
+    )
+
+    def run_job(coordinator, job_id, vm_id, execute, *, self_vm_id):
+        execute(SimpleNamespace(job_id=job_id), lambda: True)
+        return None
+
+    monkeypatch.setattr(ondemand_entrypoint, "run_job", run_job)
+    assert main([
+        "ondemand-run",
+        "--job-id", "a" * 64,
+        "--vm-id", "rb-" + "b" * 20,
+        "--vm-lifetime-seconds", "600",
+    ]) == 0
+    assert lifetimes == [600]
