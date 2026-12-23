@@ -135,7 +135,7 @@ uses that opt-out because the reused LocalStack instance has Logs disabled.
    aws secretsmanager put-secret-value --secret-id "$(terraform -chdir=deploy/terraform output -raw openrouter_secret_arn)" --secret-string file://openrouter-key.txt
    ```
 
-   `github-app.json` must contain `{"app_id":"…","private_key":"-----BEGIN RSA PRIVATE KEY-----\n…"}`
+   `github-app.json` must contain `app_id` and the PEM-encoded `private_key` as JSON strings
    (the private key's newlines must be JSON-escaped). Keep these local input files private. Secret values are fetched
    at worker boot and are not included in EC2 user data or Terraform state.
 

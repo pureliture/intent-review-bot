@@ -365,7 +365,7 @@ class TestProcessIsolationAndSanitizationAdversarial:
         "GRADLE_OPTS": "--init-script=/tmp/evil.gradle",
         "CLASSPATH": "/tmp/evil.jar:/evil/classes",
         "GITHUB_TOKEN": "ghp_super_secret_adversarial_token",
-        "GITHUB_APP_PRIVATE_KEY": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0...",
+        "GITHUB_APP_PRIVATE_KEY": "synthetic-private-key-material",
         "GITHUB_WEBHOOK_SECRET": "whsec_adversarial_secret",
         "OPENAI_API_KEY": "sk-adversarial-model-key",
         "ANTHROPIC_API_KEY": "sk-ant-adversarial-key",
