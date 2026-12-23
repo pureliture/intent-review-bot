@@ -1,6 +1,7 @@
 """AWS Lambda reference handlers: signed webhook intake and scheduled VM-loss recovery.
 
 Only metadata leaves the handler. Raw payloads, signatures and secrets are never logged or stored.
+Intake rejects pull_request deliveries unless REVIEW_BOT_ALLOWED_INSTALLATIONS is non-empty.
 """
 from __future__ import annotations
 
@@ -51,6 +52,8 @@ def build_intake_handler(coordinator: OnDemandCoordinator, secret: Callable[[], 
             return _response(200, "pong")
         if kind != "pull_request":
             return _response(202, "ignored_event")
+        if not allowed_installations:
+            return _response(403, "installation_allowlist_unconfigured")
         try:
             payload = json.loads(raw)
             pr = payload["pull_request"]
@@ -60,7 +63,7 @@ def build_intake_handler(coordinator: OnDemandCoordinator, secret: Callable[[], 
             repository = str(payload["repository"]["full_name"])
         except (ValueError, KeyError, TypeError):
             return _response(400, "invalid_payload")
-        if allowed_installations and intake.installation_id not in allowed_installations:
+        if intake.installation_id not in allowed_installations:
             return _response(403, "installation_not_allowed")
         if allowed_repositories and repository not in allowed_repositories:
             return _response(403, "repository_not_allowed")
