@@ -143,6 +143,17 @@ uses that opt-out because the reused LocalStack instance has Logs disabled.
    and configure the same webhook secret value. The URL is public by design; the Lambda validates GitHub's HMAC
    signature before accepting a request.
 
+### Rotating the webhook secret
+
+Warm intake instances cache the secret for up to 5 minutes. On a signature mismatch, an instance refetches at most
+once per 60 seconds, so after rotation, deliveries can be rejected with 401 for up to about 60 seconds per warm
+instance. Requests with a missing or malformed `X-Hub-Signature-256` are rejected before the secret is read.
+Put the new value in Secrets Manager first, then update the GitHub App webhook secret.
+
+GitHub does not retry failed deliveries automatically. Redeliver any 401'd deliveries from the GitHub App settings →
+Advanced → Recent Deliveries → Redeliver. The Function URL remains public with reserved concurrency 10, so a request
+flood can still occupy those slots.
+
 `deploy/terraform/examples/localstack/` shows provider endpoint overrides and uses LocalStack's existing default VPC
 and subnet. It is for emulation only and must not be used as a production variable file.
 

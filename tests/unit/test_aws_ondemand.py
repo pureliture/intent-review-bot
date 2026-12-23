@@ -15,7 +15,7 @@ moto = pytest.importorskip("moto")
 from review_bot.adapters.aws.dynamodb_job_store import DynamoDbJobStore  # noqa: E402
 from review_bot.adapters.aws.ec2_launcher import Ec2VmLauncher  # noqa: E402
 from review_bot.application.ondemand import ManagedInstance, OnDemandCoordinator  # noqa: E402
-from review_bot.runtime.aws_lambda import build_intake_handler, build_recovery_handler  # noqa: E402
+from review_bot.runtime.aws_lambda import CachedSecret, build_intake_handler, build_recovery_handler  # noqa: E402
 from review_bot.runtime.ondemand_vm import run_job  # noqa: E402
 
 SECRET = "test-webhook-secret"
@@ -87,6 +87,137 @@ def test_bad_signature_disallowed_installation_and_replay_are_rejected_without_v
     tampered = webhook(head="c" * 40)
     assert open_handler(tampered)["statusCode"] == 409
     assert states(ec2) == ["running"]
+
+
+def test_missing_or_malformed_signature_is_rejected_before_fetching_secret(aws):
+    coordinator, ec2, _ = aws
+    secret_calls = []
+    refresh_calls = []
+
+    def fetch_secret():
+        secret_calls.append(SECRET)
+        return SECRET
+
+    def refresh_secret():
+        refresh_calls.append(True)
+        return SECRET
+
+    handler = build_intake_handler(coordinator, fetch_secret, refresh_secret=refresh_secret)
+    valid_event = webhook()
+    valid_signature = valid_event["headers"]["X-Hub-Signature-256"]
+    malformed_signatures = [
+        None,
+        "sha256=",
+        "sha1=" + "a" * 40,
+        "sha256=" + "z" * 64,
+        "sha256=" + "a" * 63,
+        valid_signature[:7] + valid_signature[7:].upper(),
+    ]
+
+    for signature in malformed_signatures:
+        event = webhook()
+        if signature is None:
+            event["headers"].pop("X-Hub-Signature-256")
+        else:
+            event["headers"]["X-Hub-Signature-256"] = signature
+        response = handler(event)
+        assert response["statusCode"] == 401
+        assert json.loads(response["body"])["outcome"] == "invalid_signature"
+        assert secret_calls == []
+        assert refresh_calls == []
+        assert states(ec2) == []
+
+    response = handler(webhook())
+    assert response["statusCode"] == 202
+    assert len(secret_calls) == 1
+    assert refresh_calls == []
+
+
+def test_cached_secret_reuses_value_until_expiry_and_refreshes_after_cooldown():
+    clock = Clock()
+    fetched = []
+
+    def fetch():
+        fetched.append(f"s{len(fetched) + 1}")
+        return fetched[-1]
+
+    cached = CachedSecret(fetch, 5, refresh_cooldown_seconds=60, clock=clock)
+    assert cached() == "s1"
+    clock.now += 4
+    assert cached() == "s1"
+    assert fetched == ["s1"]
+
+    clock.now += 1.1
+    assert cached() == "s2"
+    assert cached.refresh() is None
+    assert fetched == ["s1", "s2"]
+
+    clock.now += 59
+    assert cached.refresh() is None
+    assert fetched == ["s1", "s2"]
+
+    clock.now += 2
+    assert cached.refresh() == "s3"
+    assert fetched == ["s1", "s2", "s3"]
+
+
+def test_cached_secret_failed_refresh_still_starts_cooldown():
+    clock = Clock()
+    fetch_calls = 0
+
+    def fetch():
+        nonlocal fetch_calls
+        fetch_calls += 1
+        if fetch_calls == 1:
+            return "s1"
+        raise RuntimeError("secret fetch failed")
+
+    cached = CachedSecret(fetch, 300, refresh_cooldown_seconds=60, clock=clock)
+    assert cached() == "s1"
+    clock.now += 61
+
+    with pytest.raises(RuntimeError, match="secret fetch failed"):
+        cached.refresh()
+    assert fetch_calls == 2
+
+    assert cached.refresh() is None
+    assert fetch_calls == 2
+    assert cached() == "s1"
+
+    clock.now += 60
+    with pytest.raises(RuntimeError, match="secret fetch failed"):
+        cached.refresh()
+    assert fetch_calls == 3
+
+
+def test_rotated_secret_is_picked_up_on_mismatch_after_cooldown(aws):
+    coordinator, _, clock = aws
+    secret_store = {"value": "old"}
+    fetched = []
+
+    def fetch():
+        fetched.append(secret_store["value"])
+        return secret_store["value"]
+
+    cached = CachedSecret(fetch, 300, refresh_cooldown_seconds=60, clock=clock)
+    handler = build_intake_handler(coordinator, cached, refresh_secret=cached.refresh)
+
+    response = handler(webhook(secret="old", delivery="d-old"))
+    assert response["statusCode"] == 202
+    assert fetched == ["old"]
+
+    secret_store["value"] = "new"
+    clock.now += 10
+    new_delivery = webhook(secret="new", delivery="d-new")
+    assert handler(new_delivery)["statusCode"] == 401
+    assert fetched == ["old"]
+
+    clock.now += 51
+    assert handler(new_delivery)["statusCode"] == 202
+    assert fetched == ["old", "new"]
+
+    assert handler(webhook(secret="wrong", delivery="d-wrong"))["statusCode"] == 401
+    assert fetched == ["old", "new"]
 
 
 def test_vm_run_persists_trace_in_dynamodb_and_terminates_itself(aws):
