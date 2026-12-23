@@ -7,6 +7,7 @@ import http.client
 import threading
 from copy import deepcopy
 from pathlib import Path
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request
 
 import pytest
 
@@ -93,7 +94,7 @@ def test_proxy_http_handler_accounts_for_output_across_multiple_model_calls(monk
         return Response(json.dumps({"choices": [{"finish_reason": "stop"}], "usage": {
             "prompt_tokens": 10, "completion_tokens": 1000, "total_tokens": 1010}}).encode())
 
-    monkeypatch.setattr(proxy, "urlopen", upstream)
+    monkeypatch.setattr(proxy._UPSTREAM_OPENER, "open", upstream)
     state = proxy.ProxyState("model", 10, 4096, max_total_output_tokens=5000)
     handler = type("TestProxyHandler", (proxy.ProxyHandler,), {"state": state})
     server = proxy.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -205,6 +206,107 @@ def test_proxy_uses_fixed_provider_upstreams_and_opencode_headers():
     assert headers["authorization"] == "Bearer test-key"
     assert headers["user-agent"] == "review-bot-agent/0.1.0"
     assert headers["x-opencode-session"] == session_id
+
+
+def test_proxy_forwards_only_allowed_openrouter_fields():
+    proxy = _proxy_module()
+    state = proxy.ProxyState("model-a", 1)
+    allowed_fields = {
+        "model": "model-a",
+        "messages": [{"role": "user", "content": "hello"}],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "store": False,
+        "max_completion_tokens": 256,
+        "temperature": 0.2,
+        "tools": [{"type": "function", "function": {"name": "lookup"}}],
+        "tool_choice": "auto",
+        "reasoning_effort": "low",
+    }
+    payload = {**allowed_fields, **{
+        key: "unexpected" for key in
+        ("models", "provider", "plugins", "route", "n", "transforms")
+    }}
+
+    status, result = proxy.authorize_request("/v1/chat/completions", payload, state)
+
+    assert status == 200
+    assert result == {**allowed_fields, "usage": {"include": True}}
+    assert set(payload).issuperset({"models", "provider", "plugins", "route", "n", "transforms"})
+    upstream_body = json.loads(
+        proxy.build_upstream_request(state, result, "test-key").data
+    )
+    assert not {"models", "provider", "plugins", "route", "n", "transforms"} & upstream_body.keys()
+
+
+def test_proxy_forwards_only_allowed_opencode_go_fields():
+    proxy = _proxy_module()
+    state = proxy.ProxyState("model-b", 1, provider="opencode-go",
+        upstream_session_id="ses_0123456789abcdef0123456789abcdef")
+    allowed_fields = {
+        "model": "model-b",
+        "messages": [{"role": "user", "content": "hello"}],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "store": False,
+        "max_completion_tokens": 256,
+        "temperature": 0.2,
+        "tools": [{"type": "function", "function": {"name": "lookup"}}],
+        "tool_choice": "auto",
+        "reasoning_effort": "low",
+    }
+    payload = {**allowed_fields, **{
+        key: "unexpected" for key in
+        ("models", "provider", "plugins", "route", "n", "transforms")
+    }}
+
+    status, result = proxy.authorize_request("/v1/chat/completions", payload, state)
+
+    assert status == 200
+    assert result == allowed_fields
+    upstream_body = json.loads(
+        proxy.build_upstream_request(state, result, "test-key").data
+    )
+    assert not {"models", "provider", "plugins", "route", "n", "transforms"} & upstream_body.keys()
+
+
+def test_proxy_sanitizes_openrouter_reasoning():
+    proxy = _proxy_module()
+    state = proxy.ProxyState("model", 2)
+
+    status, payload = proxy.authorize_request("/v1/chat/completions", {
+        "model": "model",
+        "reasoning": {"effort": "high", "max_tokens": 99999, "exclude": True},
+    }, state)
+
+    assert status == 200
+    assert payload["reasoning"] == {"effort": "high"}
+
+    status, payload = proxy.authorize_request("/v1/chat/completions", {
+        "model": "model",
+        "reasoning": "high",
+    }, state)
+
+    assert status == 200
+    assert "reasoning" not in payload
+
+
+def test_upstream_opener_disables_environment_proxies_and_redirects(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "https://proxy.invalid:8443")
+    monkeypatch.setenv("https_proxy", "https://proxy.invalid:8443")
+    proxy = _proxy_module()
+    proxy_handlers = [handler for handler in proxy._UPSTREAM_OPENER.handlers
+        if isinstance(handler, ProxyHandler)]
+    redirect_handlers = [handler for handler in proxy._UPSTREAM_OPENER.handlers
+        if isinstance(handler, HTTPRedirectHandler)]
+
+    assert len(proxy_handlers) == 1
+    assert proxy_handlers[0].proxies == {}
+    assert len(redirect_handlers) == 1
+    assert isinstance(redirect_handlers[0], proxy._NoRedirectHandler)
+    assert proxy._NoRedirectHandler().redirect_request(
+        Request("https://example.invalid"), None, 302, "Found", {}, "https://other.invalid"
+    ) is None
 
 
 def test_opencode_request_omits_usage_include_and_unknown_provider_is_rejected():
