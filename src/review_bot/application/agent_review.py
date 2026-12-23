@@ -380,23 +380,54 @@ class AgentOutputError(ValueError):
         super().__init__(code)
 
 
+class UntrustedFileError(Exception):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def read_untrusted_file(path: Path, max_bytes: int) -> bytes:
+    metadata = os.lstat(path)
+    if not stat.S_ISREG(metadata.st_mode):
+        raise UntrustedFileError("not_regular")
+    if metadata.st_size > max_bytes:
+        raise UntrustedFileError("too_large")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+        getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(path, flags)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise UntrustedFileError("not_regular")
+        if metadata.st_size > max_bytes:
+            raise UntrustedFileError("too_large")
+        contents = bytearray()
+        while len(contents) <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - len(contents))
+            if not chunk:
+                break
+            contents.extend(chunk)
+            if len(contents) > max_bytes:
+                raise UntrustedFileError("too_large")
+        return bytes(contents)
+    finally:
+        os.close(fd)
+
+
 def _decode_output(path: Path | None, mode: str) -> dict:
     if path is None:
         raise AgentOutputError("agent_output_missing")
     try:
         output_path = Path(path)
-        metadata = output_path.lstat()
-        if not stat.S_ISREG(metadata.st_mode):
-            raise AgentOutputError("agent_output_file_invalid")
-        if metadata.st_size > _MAX_OUTPUT_BYTES:
-            raise AgentOutputError("agent_output_too_large")
-        raw = output_path.read_bytes()
+        raw = read_untrusted_file(output_path, _MAX_OUTPUT_BYTES)
+    except UntrustedFileError as error:
+        if error.code == "not_regular":
+            raise AgentOutputError("agent_output_file_invalid") from None
+        raise AgentOutputError("agent_output_too_large") from None
     except FileNotFoundError:
         raise AgentOutputError("agent_output_missing") from None
     except OSError:
         raise AgentOutputError("agent_output_unreadable") from None
-    if len(raw) > _MAX_OUTPUT_BYTES:
-        raise AgentOutputError("agent_output_too_large")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -1094,12 +1125,18 @@ def _decode_json_file(path: Path | None) -> dict:
     if path is None:
         raise AgentOutputError("agent_output_missing")
     try:
-        if path.stat().st_size > _MAX_OUTPUT_BYTES:
-            raise AgentOutputError("agent_output_too_large")
-        value = json.loads(path.read_text(encoding="utf-8"))
+        raw = read_untrusted_file(path, _MAX_OUTPUT_BYTES)
+    except UntrustedFileError as error:
+        if error.code == "too_large":
+            raise AgentOutputError("agent_output_too_large") from None
+        raise AgentOutputError("agent_output_invalid") from None
     except FileNotFoundError:
         raise AgentOutputError("agent_output_missing") from None
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except OSError:
+        raise AgentOutputError("agent_output_invalid") from None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         raise AgentOutputError("agent_output_invalid") from None
     if not isinstance(value, dict):
         raise AgentOutputError("agent_output_invalid")

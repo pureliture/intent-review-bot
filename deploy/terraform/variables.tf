@@ -39,9 +39,14 @@ variable "subnet_id" {
 }
 
 variable "allowed_installations" {
-  description = "GitHub App installation IDs accepted by intake."
+  description = "Required GitHub App installation IDs accepted by intake."
   type        = list(number)
-  default     = []
+  validation {
+    condition = length(var.allowed_installations) > 0 && alltrue([
+      for id in var.allowed_installations : id > 0 && floor(id) == id
+    ])
+    error_message = "allowed_installations must list at least one GitHub App installation ID; intake rejects all pull_request deliveries otherwise."
+  }
 }
 
 variable "allowed_repositories" {

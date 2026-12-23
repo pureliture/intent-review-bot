@@ -52,7 +52,10 @@ included.
 ## Security boundaries
 
 - The Lambda URL is `AuthType: NONE` because GitHub cannot sign SigV4. Every request needs a valid
-  `X-Hub-Signature-256`, has a 1 MiB limit, and must pass the installation/repository allowlists.
+  `X-Hub-Signature-256` and has a 1 MiB limit. `pull_request` deliveries are rejected (403) unless the installation ID is in
+  the required `allowed_installations` list. `allowed_repositories` is optional: when empty, every repository selected on an
+  allowed installation is eligible (runtime-reference D1), so adding a repository to that installation in GitHub makes it
+  reviewable without a config change. Set `allowed_repositories` to pin specific repositories.
 - Stored data is metadata only (`ReviewJob`, trace counts, model IDs, usage). Raw payloads, prompts, responses and
   source code are not stored.
 - IAM: intake/recovery may run instances only from the given launch template, with the AMI, subnet, and security
