@@ -36,7 +36,7 @@ resource "aws_iam_instance_profile" "worker" {
 }
 
 resource "aws_iam_role_policy" "lambda" {
-  #checkov:skip=CKV_AWS_111:EC2 RunInstances and DescribeInstances require Resource=*; launch-template, managed-tag, CreateAction, and PassRole conditions constrain all write paths.
+  #checkov:skip=CKV_AWS_111:DescribeInstances uses Resource=*; CreateTags and TerminateInstances use conditions, while RunInstances is scoped to the worker template, configured resources, and IMDSv2.
   #checkov:skip=CKV_AWS_110:EC2 APIs that do not support resource scoping are constrained with launch-template and managed-instance conditions.
   name = "${var.name_prefix}-lambda"
   role = aws_iam_role.lambda.id
@@ -56,12 +56,48 @@ resource "aws_iam_role_policy" "lambda" {
       {
         Effect   = "Allow"
         Action   = ["ec2:RunInstances"]
-        Resource = "*"
+        Resource = "arn:${data.aws_partition.current.partition}:ec2:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:instance/*"
+        Condition = {
+          ArnLike = {
+            "ec2:LaunchTemplate" = aws_launch_template.worker.arn
+          }
+          StringEquals = {
+            "ec2:MetadataHttpTokens" = "required"
+          }
+        }
+      },
+      {
+        Effect = "Allow"
+        Action = ["ec2:RunInstances"]
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:ec2:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:volume/*",
+          "arn:${data.aws_partition.current.partition}:ec2:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:network-interface/*",
+          aws_launch_template.worker.arn,
+        ]
         Condition = {
           ArnLike = {
             "ec2:LaunchTemplate" = aws_launch_template.worker.arn
           }
         }
+      },
+      {
+        Effect = "Allow"
+        Action = ["ec2:RunInstances"]
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:ec2:${data.aws_region.current.name}::image/${var.worker_ami_id}",
+          "arn:${data.aws_partition.current.partition}:ec2:${data.aws_region.current.name}:*:subnet/${var.subnet_id}",
+          aws_security_group.worker.arn,
+        ]
+        Condition = {
+          ArnLike = {
+            "ec2:LaunchTemplate" = aws_launch_template.worker.arn
+          }
+        }
+      },
+      {
+        Effect   = "Deny"
+        Action   = ["ec2:RunInstances"]
+        Resource = "arn:${data.aws_partition.current.partition}:ec2:*:*:key-pair/*"
       },
       {
         Effect   = "Allow"

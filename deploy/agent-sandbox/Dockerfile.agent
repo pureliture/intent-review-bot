@@ -1,5 +1,8 @@
-FROM node:22-slim
-RUN npm install --global --omit=dev @mariozechner/pi-coding-agent@0.73.1 \
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+WORKDIR /opt/pi-agent
+COPY deploy/agent-sandbox/pi-agent/package.json deploy/agent-sandbox/pi-agent/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && ln -s /opt/pi-agent/node_modules/.bin/pi /usr/local/bin/pi \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin agent
 ENV PI_TELEMETRY=0 PI_AGENT_VERSION=0.73.1
 USER 10001:10001

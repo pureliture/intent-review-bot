@@ -349,7 +349,12 @@ def test_invalid_keys_are_sanitized(
 ) -> None:
     path = tmp_path / f"{SECRET}.pem"
     if kind == "invalid":
-        path.write_text(f"-----BEGIN PRIVATE KEY-----\n{SECRET}\n")
+        key_lines = rsa_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode().splitlines()
+        key_lines[1] = SECRET
+        path.write_text("\n".join(key_lines) + "\n")
     elif kind == "public":
         path.write_bytes(rsa_key.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,

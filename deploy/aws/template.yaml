@@ -19,7 +19,9 @@ Parameters:
     Type: String
   AllowedInstallations:
     Type: String
-    Default: ""
+    Description: GitHub App installation IDs; at least one is required.
+    AllowedPattern: "^[1-9][0-9]*(,[1-9][0-9]*)*$"
+    ConstraintDescription: comma-separated GitHub App installation IDs; at least one is required
   AllowedRepositories:
     Type: String
     Default: ""

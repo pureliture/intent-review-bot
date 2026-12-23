@@ -55,7 +55,7 @@ module "on_demand" {
   worker_instance_type    = "t3.small"
   vpc_id                  = data.aws_vpc.default.id
   subnet_id               = sort(data.aws_subnets.default.ids)[0]
-  allowed_installations   = []
+  allowed_installations   = [12345678]
   allowed_repositories    = []
   max_vm_seconds          = 1800
   session_expiration_days = 30

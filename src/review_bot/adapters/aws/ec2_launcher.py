@@ -11,8 +11,8 @@ _JOB_ID = re.compile(r"^[0-9a-f]{64}$")
 class Ec2VmLauncher:
     """Launches from an operator-owned launch template (AMI, subnet, SG, instance profile).
 
-    The VM receives only the job id. It shuts itself down after ``max_lifetime_seconds`` and
-    ``InstanceInitiatedShutdownBehavior=terminate`` turns every shutdown into termination.
+    The VM reads its job id and ``max_lifetime_seconds`` from instance tags, and
+    ``InstanceInitiatedShutdownBehavior=terminate`` turns its shutdown into termination.
     """
 
     def __init__(self, client, launch_template_id: str, *, tag_prefix: str = "review-bot",
@@ -23,20 +23,16 @@ class Ec2VmLauncher:
     def launch(self, job_id: str, *, max_lifetime_seconds: int, launch_token: str) -> str:
         if not _JOB_ID.match(job_id) or type(max_lifetime_seconds) is not int or not 60 <= max_lifetime_seconds <= 6 * 3600:
             raise ValueError("invalid_launch_request")
-        minutes = max(1, max_lifetime_seconds // 60)
-        user_data = ("#!/bin/bash\nset -eu\n"
-            f"shutdown -h +{minutes}\n"
-            f"# review-bot-max-lifetime-seconds {max_lifetime_seconds}\n"
-            f"# review-bot-ondemand --job-id {job_id}\n")
         tags = {
             **self.instance_tags,
             f"{self.tag_prefix}:job-id": job_id,
             f"{self.tag_prefix}:managed": "true",
+            f"{self.tag_prefix}:max-lifetime-seconds": str(max_lifetime_seconds),
         }
         response = self.client.run_instances(
             LaunchTemplate={"LaunchTemplateId": self.launch_template_id, "Version": "$Default"},
             MinCount=1, MaxCount=1, ClientToken=launch_token[:64],
-            InstanceInitiatedShutdownBehavior="terminate", UserData=user_data,
+            InstanceInitiatedShutdownBehavior="terminate",
             MetadataOptions={
                 "HttpTokens": "required",
                 "HttpPutResponseHopLimit": 1,
@@ -57,7 +53,11 @@ class Ec2VmLauncher:
             {"Name": f"tag:{self.tag_prefix}:job-id", "Values": ["*"]},
             {"Name": "instance-state-name", "Values": ["pending", "running"]},
         ]
-        reserved = {f"{self.tag_prefix}:managed", f"{self.tag_prefix}:job-id"}
+        reserved = {
+            f"{self.tag_prefix}:managed",
+            f"{self.tag_prefix}:job-id",
+            f"{self.tag_prefix}:max-lifetime-seconds",
+        }
         filters.extend(
             {"Name": f"tag:{key}", "Values": [self.instance_tags[key]]}
             for key in sorted(self.instance_tags) if key not in reserved
