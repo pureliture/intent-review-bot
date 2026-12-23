@@ -37,7 +37,7 @@ jobs:
           java-version: "21"
 
       - name: Install Python dependencies
-        run: uv sync --frozen --group dev --group aws
+        run: uv sync --frozen --group dev --group aws --group build
 
       - name: Fetch locked analysis tools
         run: uv run --no-sync python tooling/fetch_tools.py
@@ -52,4 +52,4 @@ jobs:
         run: uv run --no-sync pytest -q
 
       - name: Build package
-        run: uv build --clear
+        run: uv build --clear --no-build-isolation
