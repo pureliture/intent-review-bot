@@ -30,6 +30,21 @@ Parameters:
     Default: 3600
     MinValue: 60
     MaxValue: 21600
+  IntakeReservedConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 0
+    MaxValue: 100
+  IntakeAlarmTopicArn:
+    Type: String
+    Default: ""
+  Intake4xxAlarmThreshold:
+    Type: Number
+    Default: 100
+    MinValue: 1
+
+Conditions:
+  HasIntakeAlarmTopic: !Not [!Equals [!Ref IntakeAlarmTopicArn, ""]]
 
 Resources:
   JobTable:
@@ -107,7 +122,7 @@ Resources:
       Role: !GetAtt IntakeRole.Arn
       Timeout: 20
       MemorySize: 256
-      ReservedConcurrentExecutions: 10
+      ReservedConcurrentExecutions: !Ref IntakeReservedConcurrency
       Code: {S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey}
       Environment:
         Variables:
@@ -131,6 +146,50 @@ Resources:
       FunctionName: !Ref IntakeFunction
       Principal: "*"
       FunctionUrlAuthType: NONE
+
+  IntakeThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasIntakeAlarmTopic
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-intake-throttles"
+      AlarmDescription: Detects intake throttling after it occurs; it does not prevent throttled or lost GitHub deliveries.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref IntakeFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Statistic: Sum
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IntakeAlarmTopicArn
+      OKActions:
+        - !Ref IntakeAlarmTopicArn
+
+  IntakeUrl4xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasIntakeAlarmTopic
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-intake-url-4xx"
+      AlarmDescription: Detects intake URL 4xx spikes after they occur; it does not prevent throttled or lost GitHub deliveries.
+      Namespace: AWS/Lambda
+      MetricName: Url4xxCount
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref IntakeFunction
+      Period: 300
+      EvaluationPeriods: 1
+      Statistic: Sum
+      Threshold: !Ref Intake4xxAlarmThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IntakeAlarmTopicArn
+      OKActions:
+        - !Ref IntakeAlarmTopicArn
 
   RecoveryFunction:
     Type: AWS::Lambda::Function

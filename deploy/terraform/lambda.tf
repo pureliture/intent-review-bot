@@ -14,7 +14,7 @@ resource "aws_lambda_function" "intake" {
   memory_size      = 256
   architectures    = ["x86_64"]
 
-  reserved_concurrent_executions = 10
+  reserved_concurrent_executions = var.intake_reserved_concurrency
 
   environment {
     variables = {
@@ -77,6 +77,48 @@ resource "aws_lambda_function_url" "intake" {
   #checkov:skip=CKV_AWS_258:GitHub cannot sign AWS_IAM requests; the public URL is required and the handler validates GitHub's HMAC-SHA256 signature before processing.
   function_name      = aws_lambda_function.intake.function_name
   authorization_type = "NONE"
+}
+
+resource "aws_cloudwatch_metric_alarm" "intake_throttles" {
+  count = var.intake_alarm_topic_arn == null ? 0 : 1
+
+  alarm_name          = "${var.name_prefix}-intake-throttles"
+  alarm_description   = "Detects intake throttling after it occurs; it does not prevent throttled or lost GitHub deliveries."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Throttles"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.intake_alarm_topic_arn]
+  ok_actions          = [var.intake_alarm_topic_arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.intake.function_name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "intake_url_4xx" {
+  count = var.intake_alarm_topic_arn == null ? 0 : 1
+
+  alarm_name          = "${var.name_prefix}-intake-url-4xx"
+  alarm_description   = "Detects intake URL 4xx spikes after they occur; it does not prevent throttled or lost GitHub deliveries."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Url4xxCount"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.intake_4xx_alarm_threshold
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.intake_alarm_topic_arn]
+  ok_actions          = [var.intake_alarm_topic_arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.intake.function_name
+  }
 }
 
 resource "aws_lambda_permission" "intake_url" {

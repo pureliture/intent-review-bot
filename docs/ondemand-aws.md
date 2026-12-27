@@ -154,8 +154,29 @@ instance. Requests with a missing or malformed `X-Hub-Signature-256` are rejecte
 Put the new value in Secrets Manager first, then update the GitHub App webhook secret.
 
 GitHub does not retry failed deliveries automatically. Redeliver any 401'd deliveries from the GitHub App settings →
-Advanced → Recent Deliveries → Redeliver. The Function URL remains public with reserved concurrency 10, so a request
-flood can still occupy those slots.
+Advanced → Recent Deliveries → Redeliver. See [Intake capacity](#intake-capacity) for the public URL's capacity
+exposure and optional guardrails.
+
+### Intake capacity
+
+The Function URL is public and intake reserved concurrency is controlled by `intake_reserved_concurrency` (default
+10). It limits simultaneous executions only, not total spend: Lambda/request charges still grow with request volume
+and duration. Unsigned or malformed requests are rejected before the webhook secret is read, but a flood can still
+fill the available slots. Each non-throttled request is a billed invocation, and throttled GitHub deliveries are
+not retried automatically.
+
+Optional detection alarms are enabled by setting `intake_alarm_topic_arn` (CloudFormation:
+`IntakeAlarmTopicArn`) to receive `Throttles` and `Url4xxCount` alarms. They detect throttling or 4xx spikes after
+the fact; they do not prevent throttled or lost GitHub deliveries. CloudWatch alarm charges apply only when enabled.
+Nothing is enabled by default, and the exposure remains open.
+
+For an emergency stop, an operator can set `intake_reserved_concurrency = 0` and apply it; this throttles every
+request, including GitHub's. Restore the previous value afterwards and redeliver missed deliveries from the GitHub
+App settings → Advanced → Recent Deliveries → Redeliver.
+
+AWS WAF cannot attach directly to a Function URL. CloudFront origin access control cannot make the URL private for
+GitHub POSTs because clients must send `x-amz-content-sha256`. Per-source rate limiting would require a different
+front door, such as API Gateway, and a new webhook URL; that owner decision is not made here.
 
 `deploy/terraform/examples/localstack/` shows provider endpoint overrides and uses LocalStack's existing default VPC
 and subnet. It is for emulation only and must not be used as a production variable file.

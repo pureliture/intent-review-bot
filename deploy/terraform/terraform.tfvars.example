@@ -6,3 +6,7 @@ subnet_id            = "subnet-REPLACE"
 
 allowed_installations = [12345678]
 allowed_repositories  = ["organization/repository"]
+
+# intake_reserved_concurrency = 10
+# intake_alarm_topic_arn       = null
+# intake_4xx_alarm_threshold   = 100
