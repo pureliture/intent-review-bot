@@ -55,6 +55,32 @@ variable "allowed_repositories" {
   default     = []
 }
 
+variable "intake_reserved_concurrency" {
+  description = "Limits simultaneous intake executions, not total spend; Lambda/request charges still grow with request volume and duration. Set to 0 for emergency stop; this throttles every request, including GitHub's."
+  type        = number
+  default     = 10
+  validation {
+    condition     = var.intake_reserved_concurrency >= 0 && var.intake_reserved_concurrency <= 100 && floor(var.intake_reserved_concurrency) == var.intake_reserved_concurrency
+    error_message = "intake_reserved_concurrency must be an integer from 0 through 100; 0 throttles every intake request, including GitHub's."
+  }
+}
+
+variable "intake_alarm_topic_arn" {
+  description = "Optional SNS topic ARN; when set, creates throttle and 4xx alarms that detect events after the fact but do not prevent throttled or lost deliveries."
+  type        = string
+  default     = null
+}
+
+variable "intake_4xx_alarm_threshold" {
+  description = "Url4xxCount sum per 5 minutes that raises the 4xx alarm."
+  type        = number
+  default     = 100
+  validation {
+    condition     = var.intake_4xx_alarm_threshold >= 1 && floor(var.intake_4xx_alarm_threshold) == var.intake_4xx_alarm_threshold
+    error_message = "intake_4xx_alarm_threshold must be an integer of at least 1."
+  }
+}
+
 variable "max_vm_seconds" {
   type    = number
   default = 3600
